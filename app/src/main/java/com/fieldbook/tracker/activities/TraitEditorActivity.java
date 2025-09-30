@@ -58,6 +58,7 @@ import com.fieldbook.tracker.objects.ImportFormat;
 import com.fieldbook.tracker.objects.TraitObject;
 import com.fieldbook.tracker.preferences.GeneralKeys;
 import com.fieldbook.tracker.preferences.PreferenceKeys;
+import com.fieldbook.tracker.utilities.BradyPrinterTestActivity;
 import com.fieldbook.tracker.utilities.CSVWriter;
 import com.fieldbook.tracker.utilities.FileUtil;
 import com.fieldbook.tracker.utilities.SharedPreferenceUtils;
@@ -404,13 +405,16 @@ public class TraitEditorActivity extends ThemedActivity implements TraitAdapterC
             }
         } else if (itemId == R.id.toggleTrait) {
             changeAllVisibility();
-        } else if (itemId == android.R.id.home) {
+        }
+        else if (itemId == android.R.id.home) {
             CollectActivity.reloadData = true;
             finish();
         }
 
         return super.onOptionsItemSelected(item);
     }
+
+
 
     private void checkShowDeleteDialog() {
         ArrayList<TraitObject> traits = database.getAllTraitObjects();

@@ -247,6 +247,12 @@
         <activity android:name=".activities.AppIntroActivity"
             android:label="My Custom AppIntro" />
 
+        <activity
+            android:name=".utilities.BradyPrinterTestActivity"
+            android:exported="false"
+            android:label="@string/brady_printer_test_title"
+            android:theme="@style/Theme.AppCompat.DayNight.NoActionBar"/>
+
         <provider
             android:name=".provider.GenericFileProvider"
             android:authorities="${applicationId}.fileprovider"
@@ -294,6 +300,7 @@
     <uses-feature android:name="android.software.companion_device_setup" />
 
     <uses-feature android:name="android.hardware.usb.host" android:required="false"/>
+    <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
 
     <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" />
     <uses-permission android:name="android.permission.BLUETOOTH" />

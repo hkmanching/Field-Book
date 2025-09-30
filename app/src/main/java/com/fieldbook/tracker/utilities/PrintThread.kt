@@ -130,6 +130,10 @@ class PrintThread(private val ctx: Context, private val btName: String) : Thread
                 } catch (e: ConnectionException) {
 
                     e.printStackTrace()
+                    // adding an error to be broadcast to ui instead of nothing
+                    mLocalBroadcast?.sendBroadcast(Intent("printer_message").apply {
+                        putExtra("message", ctx.getString(R.string.printer_not_connected))
+                    })
 
                 } catch (e: ZebraPrinterLanguageUnknownException) {
 

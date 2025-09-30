@@ -1,5 +1,6 @@
 package com.fieldbook.tracker.traits;
 
+import android.Manifest;
 import android.app.Activity;
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -16,10 +17,12 @@ import android.widget.ArrayAdapter;
 import android.widget.ImageView;
 import android.widget.Spinner;
 import android.widget.Toast;
+import android.graphics.Bitmap;
 
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import androidx.localbroadcastmanager.content.LocalBroadcastManager;
+import androidx.appcompat.app.AlertDialog;
 
 import com.fieldbook.tracker.R;
 import com.fieldbook.tracker.activities.CollectActivity;
@@ -28,7 +31,10 @@ import com.fieldbook.tracker.preferences.GeneralKeys;
 import com.fieldbook.tracker.utilities.BluetoothChooseCallback;
 import com.fieldbook.tracker.utilities.BluetoothUtil;
 import com.fieldbook.tracker.utilities.Constants;
+import com.fieldbook.tracker.printing.brady.BradyIntegration;
+import com.fieldbook.tracker.printing.brady.BradyLabelRenderer;
 import com.google.android.material.floatingactionbutton.FloatingActionButton;
+import com.google.android.material.button.MaterialButton;
 
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -45,6 +51,7 @@ public class LabelPrintTraitLayout extends BaseTraitLayout {
     private String[] options;
     private String[] labelCopiesArray;
     private String[] labelSizeArray;
+    
     private String simpleSmall;
     private String detailedSmall;
     private String simpleLarge;
@@ -65,6 +72,7 @@ public class LabelPrintTraitLayout extends BaseTraitLayout {
     private FloatingActionButton connectPrinter;
     private ImageView label;
     private FloatingActionButton printLabel;
+    private MaterialButton choosePrinter;
 
     private BluetoothUtil mBluetoothUtil;
 
@@ -178,6 +186,93 @@ public class LabelPrintTraitLayout extends BaseTraitLayout {
         }
     };
 
+    private static final String PRINTER_PREFS = "printer_prefs";
+    private static final String KEY_BRAND = "brand";
+
+    private void setBrand(String brand) {
+        // Persist selected brand
+        SharedPreferences sp = getContext().getSharedPreferences(PRINTER_PREFS, Context.MODE_PRIVATE);
+        SharedPreferences.Editor ed = sp.edit();
+        ed.putString(KEY_BRAND, brand);
+
+        if ("Brady".equalsIgnoreCase(brand)) {
+            // Switching TO Brady → clear Zebra’s saved device so Zebra will re-prompt if selected later
+            // GeneralKeys.LABEL_PRINT_DEVICE_NAME is what Zebra uses today
+            getPrefs().edit().remove(GeneralKeys.LABEL_PRINT_DEVICE_NAME).apply();
+        } else {
+            // Switching TO Zebra → clear Brady’s cached selections so Brady will re-prompt if selected later
+            ed.remove("printer_device_name"); // display name we stored for Brady
+            ed.remove("printer_mac");         // if you ever stored MAC for Brady
+            ed.remove("brady_dpi");           // DPI cached on connect
+            try {
+                // Also drop any in-memory Brady connection
+                com.fieldbook.tracker.printing.brady.BradyIntegration.INSTANCE.disconnect(getContext());
+            } catch (Throwable ignore) { /* no-op if class not present */ }
+        }
+
+        ed.apply();
+        updateChoosePrinterButton();
+
+        // Optional: quick confirmation toast
+        Toast.makeText(
+                getContext(),
+                getContext().getString(
+                        R.string.printer_brand_selected,
+                        "Brady".equalsIgnoreCase(brand)
+                                ? getContext().getString(R.string.printer_brand_brady)
+                                : getContext().getString(R.string.printer_brand_zebra)
+                ),
+                Toast.LENGTH_SHORT
+        ).show();
+    }
+
+    private String getBrand() {
+        return getContext().getSharedPreferences(PRINTER_PREFS, Context.MODE_PRIVATE)
+                .getString(KEY_BRAND, "Zebra");
+    }
+
+    private boolean isBrady() {
+        return "Brady".equalsIgnoreCase(getBrand());
+    }
+
+    private void updateChoosePrinterButton() {
+        if (choosePrinter != null) {
+            String display = getContext().getString(
+                    R.string.printer_brand_selected,
+                    isBrady() ? getContext().getString(R.string.printer_brand_brady)
+                            : getContext().getString(R.string.printer_brand_zebra)
+            );
+            choosePrinter.setText(display);
+        }
+    }
+
+    private void setBrandBradyAndSaveName(String deviceName) {
+        android.content.SharedPreferences sp =
+                getContext().getSharedPreferences("printer_prefs", android.content.Context.MODE_PRIVATE);
+        sp.edit()
+                .putString("brand", "Brady")
+                .putString("printer_device_name", deviceName)
+                .apply();
+    }
+
+    // Helper to move to DPI to account for default size difference between Brady and Zebra
+    private int getBradyDpi() {
+        android.content.SharedPreferences sp =
+                getContext().getSharedPreferences("printer_prefs", android.content.Context.MODE_PRIVATE);
+        return sp.getInt("brady_dpi", 300); // default 300
+    }
+
+    private float[] getSizeMmForLabel(String sizeName) {
+        // Map your existing size strings to mm (2x1 = 50.8 x 25.4; 3x2 = 76.2 x 50.8)
+        // (simple/detailed are the same physical size)
+        if (sizeName.equals(simpleSmall) || sizeName.equals(detailedSmall)) {
+            return new float[]{50.8f, 25.4f};
+        } else {
+            return new float[]{76.2f, 50.8f};
+        }
+    }
+
+
     @Override
     public void init(Activity act) {
 
@@ -185,6 +280,8 @@ public class LabelPrintTraitLayout extends BaseTraitLayout {
 
         connectPrinter = act.findViewById(R.id.connectPrinterButton);
         printLabel = act.findViewById(R.id.printLabelButton);
+        choosePrinter = act.findViewById(R.id.choosePrinterButton);
+        updateChoosePrinterButton();
 
         mBluetoothUtil = new BluetoothUtil();
         Integer studyId = getPrefs().getInt(GeneralKeys.SELECTED_FIELD_ID, 0);
@@ -321,16 +418,59 @@ public class LabelPrintTraitLayout extends BaseTraitLayout {
             e.printStackTrace();
 
         }
+
+        choosePrinter.setOnClickListener(v -> {
+            final String[] brands = new String[] {
+                    getContext().getString(R.string.printer_brand_zebra),
+                    getContext().getString(R.string.printer_brand_brady)
+            };
+            int checked = isBrady() ? 1 : 0;
+
+            new AlertDialog.Builder(mActivity)
+                    .setTitle(R.string.printer_brand_title)
+                    .setSingleChoiceItems(brands, checked, null)
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .setPositiveButton(android.R.string.ok, (dialog, whichButton) -> {
+                        int sel = ((AlertDialog) dialog).getListView().getCheckedItemPosition();
+                        if (sel < 0) sel = checked;
+                        String chosen = (sel == 1) ? "Brady" : "Zebra";
+                        setBrand(chosen);
+
+                        Toast.makeText(
+                                getContext(),
+                                getContext().getString(R.string.printer_brand_selected,
+                                        (sel == 1)
+                                                ? getContext().getString(R.string.printer_brand_brady)
+                                                : getContext().getString(R.string.printer_brand_zebra)),
+                                Toast.LENGTH_SHORT
+                        ).show();
+                    })
+                    .show();
+        });
+
         connectPrinter.setOnClickListener(view -> {
-            if (checkPermissions(mActivity)) {
+            Toast.makeText(getContext(), "Connect tapped", Toast.LENGTH_SHORT).show();
+            android.util.Log.d("LabelPrintTraitLayout", "Connect tapped; isBrady=" + isBrady());
+
+            if (!checkPermissions(mActivity)) {
+                Toast.makeText(getContext(), R.string.permission_ask_bluetooth, Toast.LENGTH_SHORT).show();
+                return;
+            }
+
+            if (isBrady()) {
+                Toast.makeText(getContext(), "Using BRADY path", Toast.LENGTH_SHORT).show();
+                BradyIntegration.INSTANCE.pickDevice(mActivity, pickedName -> {
+                    setBrandBradyAndSaveName(pickedName);
+                    BradyIntegration.INSTANCE.connect(getContext());
+                    return kotlin.Unit.INSTANCE; // required for Java→Kotlin lambda
+                });
+            } else {
+                Toast.makeText(getContext(), "Using ZEBRA path", Toast.LENGTH_SHORT).show();
                 mBluetoothUtil.choose(getContext(), new BluetoothChooseCallback() {
-                    @Override
-                    public void onDeviceChosen(String newDeviceName) {
+                    @Override public void onDeviceChosen(String newDeviceName) {
                         saveDeviceNamePreference(newDeviceName);
                     }
                 });
-            } else {
-                Toast.makeText(getContext(), R.string.permission_ask_bluetooth, Toast.LENGTH_SHORT).show();
             }
         });
 
@@ -338,51 +478,117 @@ public class LabelPrintTraitLayout extends BaseTraitLayout {
          * This section handles print events. TODO: Create a label prototype based class. Move most of this logic to a function/class. chaneylc 8/26/2020
          * More info on prototyping: https://refactoring.guru/design-patterns/prototype
          */
+        /* Modified to add Brady Integration with existing Zebra Logic */
         printLabel.setOnClickListener(view -> {
 
-            if (checkPermissions(mActivity)) {
+            if (!checkPermissions(mActivity)) {
+                Toast.makeText(getContext(), R.string.permission_ask_bluetooth, Toast.LENGTH_SHORT).show();
+                return;
+            }
+
+            // Build the label options (same as you already do above)
+            String size = labelsize.getSelectedItem().toString();
+            String text1 = getValueFromSpinner(textfield1, options);
+            String text2 = getValueFromSpinner(textfield2, options);
+            String text3 = getValueFromSpinner(textfield3, options);
+            String text4 = getValueFromSpinner(textfield4, options);
+            String barcode = getValueFromSpinner(barcodefield, options);
+
+            // Save spinner prefs (same as you do now)
+            SharedPreferences.Editor ed = getPrefs().edit();
+            ed.putString("SIZE", size);
+            if (textfield1 != null && textfield1.getSelectedItem() != null) {
+                ed.putString("TEXT", textfield1.getSelectedItem().toString());
+            }
+            if (textfield2 != null && textfield2.getSelectedItem() != null) {
+                ed.putString("TEXT2", textfield2.getSelectedItem().toString());
+            }
+            if (textfield3 != null && textfield3.getSelectedItem() != null) {
+                ed.putString("TEXT3", textfield3.getSelectedItem().toString());
+            }
+            if (textfield4 != null && textfield4.getSelectedItem() != null) {
+                ed.putString("TEXT4", textfield4.getSelectedItem().toString());
+            }
+            if (barcodefield != null && barcodefield.getSelectedItem() != null) {
+                ed.putString("BARCODE", barcodefield.getSelectedItem().toString());
+            }
+            if (labelcopies != null && labelcopies.getSelectedItem() != null) {
+                ed.putString("COPIES", labelcopies.getSelectedItem().toString());
+            }
+            ed.apply();
+
+            if (labelcopies == null) return;
+            int copiespos = labelcopies.getSelectedItemPosition();
+
+            if (isBrady()) {
+                if (!BradyIntegration.INSTANCE.isConnected()) {
+                    Toast.makeText(getContext(), R.string.brady_not_connected, Toast.LENGTH_SHORT).show();
+                    return;
+                }
+
+                // Primary/secondary text from the same fields already used
+                boolean detailed = size.equals(detailedSmall) || size.equals(detailedLarge);
+                String primary = text1;
+                String secondary;
+                if (detailed) {
+                    StringBuilder sb = new StringBuilder();
+                    if (!text2.isEmpty()) sb.append(text2);
+                    if (!text3.isEmpty()) { if (sb.length() > 0) sb.append(" · "); sb.append(text3); }
+                    if (!text4.isEmpty()) { if (sb.length() > 0) sb.append(" · "); sb.append(text4); }
+                    secondary = sb.toString();
+                } else {
+                    secondary = text2;
+                }
+
+                boolean includeQr = !barcode.isEmpty();
+                String qrData = includeQr ? barcode : null;
+
+                float[] mm = getSizeMmForLabel(size);
+                int dpi = getBradyDpi();
+                BradyLabelRenderer.Params params =
+                        new BradyLabelRenderer.Params(dpi, mm[0], mm[1], includeQr);
+
+                // Render once (reused for all copies)
+                Bitmap bmp = BradyLabelRenderer.INSTANCE.render(primary, secondary, qrData, params);
+
+                // Same TTS as Zebra
+                String printing = getContext().getString(R.string.trait_print_label_success);
+                triggerTts(printing);
+
+                // Copies: position is zero-based, so add 1
+                int copies = copiespos + 1;
+
+                // Retrieve plotId and trait info like Zebra path
+                CollectActivity activity = (CollectActivity) getContext();
+                String plotId = activity.getRangeBox().getPlotID();
+                TraitObject trait = activity.getCurrentTrait();
+
+                String traitId = trait.getId();          // e.g. trait.getId()
+                String traitFormat = trait.getFormat();  // e.g. trait.getFormat()
+
+                // Fire the Brady job; it will print N copies and then broadcast
+                // "printer_message" with message + numLabels + plotId + traitId + traitFormat.
+                BradyIntegration.INSTANCE.printBitmapCopies(
+                        getContext(),
+                        bmp,
+                        copies,
+                        plotId,
+                        traitId,
+                        traitFormat
+                );
+
+                return;
+            } else {
+                // ---- ZEBRA PATH (existing logic, unchanged) ----
+
                 HashMap<String, String> labelSizes = new HashMap<>();
                 labelSizes.put(labelSizeArray[0], "^XA^POI^PW609^LL0406^FO0,25^FB599,2,0,C,0^A0,size1,^FDtext1^FS^FO180,120^BQ,,sizeb^FDMA,barcode^FS^XZ");
                 labelSizes.put(labelSizeArray[1], "^XA^POI^PW609^LL0406^FO0,25^FB599,2,0,C,0^A0,size1,^FDtext1^FS^FO30,120^BQ,,sizeb^FDMA,barcode^FS^FO260,140^FB349,2,0,C,0^A0,size2,^FDtext2^FS^FO260,270^FB349,2,0,C,0^A0,size3,^FDtext3^FS^FO260,320^FB349,2,0,C,0^A0,size4,^FDtext4^FS^XZ");
                 labelSizes.put(labelSizeArray[2], "^XA^POI^PW406^LL0203^FO0,10^FB399,2,0,C,0^A0,size1,^FDtext1^FS^FO125,50^BQ,,sizeb^FDMA,barcode^FS^XZ");
                 labelSizes.put(labelSizeArray[3], "^XA^POI^PW406^LL0203^FO15,50^BQ,,sizeb^FDMA,barcode^FS^FO0,10^FB406,1,0,C,0^A0,size1,^FDtext1^FS^FO155,60^FB250,1,0,C,0^A0,size2,^FDtext2^FS^FO155,130^FB250,1,0,C,0^A0,size3,^FDtext3^FS^FO155,155^FB250,1,0,C,0^A0,size4,^FDtext4^FS^XZ");
 
-                //get and handle selected items from dropdowns
-                String size = labelsize.getSelectedItem().toString();
-                String text1 = getValueFromSpinner(textfield1, options);
-                String text2 = getValueFromSpinner(textfield2, options);
-                String text3 = getValueFromSpinner(textfield3, options);
-                String text4 = getValueFromSpinner(textfield4, options);
-                String barcode = getValueFromSpinner(barcodefield, options);
-
-                // Save selected options for next time
-                SharedPreferences.Editor ed = getPrefs().edit();
-                ed.putString("SIZE", size);
-
-                if (textfield1 != null) {
-                    ed.putString("TEXT", textfield1.getSelectedItem().toString());
-                }
-                if (textfield2 != null && textfield2.getSelectedItem() != null) {
-                    ed.putString("TEXT2", textfield2.getSelectedItem().toString());
-                }
-                if (textfield3 != null && textfield3.getSelectedItem() != null) {
-                    ed.putString("TEXT3", textfield3.getSelectedItem().toString());
-                }
-                if (textfield4 != null && textfield4.getSelectedItem() != null) {
-                    ed.putString("TEXT4", textfield4.getSelectedItem().toString());
-                }
-                if (barcodefield != null && barcodefield.getSelectedItem() != null) {
-                    ed.putString("BARCODE", barcodefield.getSelectedItem().toString());
-                }
-                if (labelcopies != null && labelcopies.getSelectedItem() != null) {
-                    ed.putString("COPIES", labelcopies.getSelectedItem().toString());
-                }
-                ed.apply();
-
                 int length = barcode.length();
-                int barcode_size = 6; // size for simpleSmall labels
-
-                // Scale barcode size by label size and variable field length
+                int barcode_size = 6;
                 if (size.equals(detailedSmall)) {
                     barcode_size = 5 - (length / 15);
                 } else if (size.equals(simpleLarge)) {
@@ -391,17 +597,11 @@ public class LabelPrintTraitLayout extends BaseTraitLayout {
                     barcode_size = 9 - (length / 15);
                 }
 
-                int dotsAvailable1;
-                int dotsAvailable2;
-
-                // Scale text based on label size and variable field length
+                int dotsAvailable1, dotsAvailable2;
                 if (size.equals(simpleSmall) || size.equals(detailedSmall)) {
-                    dotsAvailable1 = 399;
-                    dotsAvailable2 = 250;
-
+                    dotsAvailable1 = 399; dotsAvailable2 = 250;
                 } else {
-                    dotsAvailable1 = 599;
-                    dotsAvailable2 = 349;
+                    dotsAvailable1 = 599; dotsAvailable2 = 349;
                 }
 
                 String size1 = Integer.toString(dotsAvailable1 * 3 / (text1.length() + 13));
@@ -409,73 +609,48 @@ public class LabelPrintTraitLayout extends BaseTraitLayout {
                 String size3 = Integer.toString(dotsAvailable2 * 2 / (text3.length() + 5));
                 String size4 = Integer.toString(dotsAvailable2 * 2 / (text4.length() + 5));
 
-                // Replace placeholders in zpl code
                 String labelData = labelSizes.get(size);
-
                 if (labelData != null) {
-
-                    labelData = labelData.replace("text1", text1);
-                    labelData = labelData.replace("text2", text2);
-                    labelData = labelData.replace("text3", text3);
-                    labelData = labelData.replace("text4", text4);
-                    labelData = labelData.replace("size1", size1);
-                    labelData = labelData.replace("size2", size2);
-                    labelData = labelData.replace("size3", size3);
-                    labelData = labelData.replace("size4", size4);
-                    if (barcode.isEmpty()) { // remove barcode if it will not encode anything
+                    labelData = labelData.replace("text1", text1)
+                            .replace("text2", text2)
+                            .replace("text3", text3)
+                            .replace("text4", text4)
+                            .replace("size1", size1)
+                            .replace("size2", size2)
+                            .replace("size3", size3)
+                            .replace("size4", size4);
+                    if (barcode.isEmpty()) {
                         labelData = labelData.replace("^BQ,,sizeb^FDMA,barcode^FS", "");
                     } else {
                         labelData = labelData.replace("barcode", barcode);
                     }
                     labelData = labelData.replace("sizeb", Integer.toString(barcode_size));
-
                 }
-                //Log.d(((MainActivity) getContext()).TAG, labelData);
 
-                if (labelcopies != null) {
+                ArrayList<String> labels = new ArrayList<>();
+                for (int j = 0; j <= copiespos; j++) {
+                    labels.add(labelData);
+                }
 
-                    int copiespos = labelcopies.getSelectedItemPosition();
+                String printing = getContext().getString(R.string.trait_print_label_success);
+                triggerTts(printing);
 
-                    ArrayList<String> labels = new ArrayList<>();
-                    for (int j = 0; j <= copiespos; j++) {
+                String printerName = getPrefs().getString(GeneralKeys.LABEL_PRINT_DEVICE_NAME, null);
+                CollectActivity activity = (CollectActivity) getContext();
+                String plotId = activity.getRangeBox().getPlotID();
+                TraitObject trait = activity.getCurrentTrait();
 
-                        labels.add(labelData);
-                    }
-
-                    if (checkPermissions(mActivity)) {
-                        String printing = getContext().getString(R.string.trait_print_label_success);
-                        triggerTts(printing);
-                        /*
-                         * As of v5.0.6 the app no longer requires the extra PrintConnect app.
-                         * This bluetooth utility class is used to connect with a paired printer and send print commands.
-                         * A local broadcast receiver is used to communicate with the print thread within this utility class.
-                         */
-                        String printerName = getPrefs().getString(GeneralKeys.LABEL_PRINT_DEVICE_NAME, null);
-                        Log.d(TAG, "retrieved printerName is " + printerName);
-
-                        // Retrieve plotId and trait for use in the print command
-                        CollectActivity activity = (CollectActivity) getContext();
-                        String plotId = activity.getRangeBox().getPlotID();
-                        TraitObject trait = activity.getCurrentTrait();
-
-                        if (printerName == null) {
-                            mBluetoothUtil.choose(getContext(), new BluetoothChooseCallback() {
-                                @Override
-                                public void onDeviceChosen(String newDeviceName) {
-                                    Log.d(TAG, "Chosen printerName is " + newDeviceName);
-                                    saveDeviceNamePreference(newDeviceName);
-                                    mBluetoothUtil.print(getContext(), newDeviceName, labels, plotId, trait);
-                                }
-                            });
-                        } else {
-                            mBluetoothUtil.print(getContext(), printerName, labels, plotId, trait);
+                if (printerName == null) {
+                    mBluetoothUtil.choose(getContext(), new BluetoothChooseCallback() {
+                        @Override
+                        public void onDeviceChosen(String newDeviceName) {
+                            saveDeviceNamePreference(newDeviceName);
+                            mBluetoothUtil.print(getContext(), newDeviceName, labels, plotId, trait);
                         }
-                    }
+                    });
+                } else {
+                    mBluetoothUtil.print(getContext(), printerName, labels, plotId, trait);
                 }
-            } else {
-
-                Toast.makeText(getContext(), R.string.permission_ask_bluetooth, Toast.LENGTH_SHORT).show();
-
             }
         });
     }

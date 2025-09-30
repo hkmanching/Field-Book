@@ -1571,4 +1571,46 @@
     <string name="play">Play</string>
     <string name="pause">Pause</string>
     <string name="save">Save</string>
+
+
+    <!-- Heather added strings, Organize later-->
+    <string name="bluetooth_selected_device">Selected: %1$s</string>
+    <string name="bluetooth_no_selection">No printer selected.</string>
+    <string name="bluetooth_not_available">Bluetooth not available on this device.</string>
+    <string name="bluetooth_no_paired_printers">No paired Bluetooth printers found.</string>
+    <string name="bluetooth_permission_needed">Bluetooth permission required.</string>
+
+    <string name="brady_no_device_selected">No Brady device selected.</string>
+    <string name="brady_already_connected">Already connected to Brady printer.</string>
+    <string name="brady_not_connected">Brady: not connected.</string>
+    <string name="brady_disconnected">Brady disconnected.</string>
+    <string name="brady_printing">Brady: printing…</string>
+    <string name="brady_printer_test_title">Brady Printer (Test)</string>
+    <string name="brady_perm_hint">Grant Bluetooth/Location permissions on first run.</string>
+    <string name="brady_start_discovery">Start discovery</string>
+    <string name="brady_stop_discovery">Stop discovery</string>
+    <string name="brady_ble_only">BLE only (recommended for M211/M611)</string>
+    <string name="brady_connect">Connect to selected</string>
+    <string name="brady_disconnect">Disconnect</string>
+    <string name="brady_status_idle">Status: Idle</string>
+    <string name="brady_status_discovering">Status: Discovering…</string>
+    <string name="brady_status_connected">Status: Connected</string>
+    <string name="brady_status_disconnected">Status: Disconnected</string>
+
+    <string name="traits_format_bradylabelprint">Brady Label Print</string>
+
+    <string name="pref_cat_developer">Developer tools</string>
+    <string name="pref_title_brady_test">Brady Printer (Test)</string>
+    <string name="pref_summary_brady_test">Discover and connect to a Brady printer</string>
+
+    <string name="choose_printer">Choose Printer</string>
+    <string name="printer_brand_zebra">Zebra</string>
+    <string name="printer_brand_brady">Brady</string>
+    <string name="printer_brand_title">Printer Brand</string>
+    <string name="printer_brand_selected">Printer: %1$s</string>
+    <string name="trait_labelprint_choose_button_description">Button which allows user to choose printer.</string>
+
+
+
+
 </resources>

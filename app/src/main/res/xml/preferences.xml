@@ -66,4 +66,15 @@
         android:title="@string/preferences_experimental_title"
         app:fragment="com.fieldbook.tracker.preferences.ExperimentalPreferencesFragment" />
 
+    <PreferenceCategory
+        android:key="dev_tools_category"
+        android:title="@string/pref_cat_developer">
+
+        <Preference
+            android:key="brady_printer_test"
+            android:title="@string/pref_title_brady_test"
+            android:summary="@string/pref_summary_brady_test"
+            android:icon="@drawable/ic_experimental" />
+    </PreferenceCategory>
+
 </androidx.preference.PreferenceScreen>
