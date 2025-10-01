@@ -247,12 +247,6 @@
         <activity android:name=".activities.AppIntroActivity"
             android:label="My Custom AppIntro" />
 
-        <activity
-            android:name=".utilities.BradyPrinterTestActivity"
-            android:exported="false"
-            android:label="@string/brady_printer_test_title"
-            android:theme="@style/Theme.AppCompat.DayNight.NoActionBar"/>
-
         <provider
             android:name=".provider.GenericFileProvider"
             android:authorities="${applicationId}.fileprovider"

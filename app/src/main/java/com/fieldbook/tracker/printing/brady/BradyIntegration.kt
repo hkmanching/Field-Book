@@ -21,19 +21,16 @@ import com.bradysdk.api.printerdiscovery.PrinterDiscoveryListener
 import com.bradysdk.api.printerconnection.PrinterProperties
 import com.bradysdk.api.printerconnection.PrinterUpdateListener
 import com.fieldbook.tracker.R
-import java.util.Collections
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
-import androidx.core.content.edit
-import com.bradysdk.api.printerconnection.PrintingOptions
 
 /**
- * One-stop Brady helper for Field Book:
+ * Brady helper for Field Book Integration:
  * - discover() with a simple chooser dialog (like Zebra's picker, but using live discovery)
  * - connect() to the selected device
- * - printBitmap() using Brady SDK
+ * - printBitmapCopies() using Brady SDK
  * - broadcasts "printer_message" so existing UI reacts like Zebra
  */
 object BradyIntegration : PrinterDiscoveryListener, PrinterUpdateListener {
@@ -209,35 +206,7 @@ object BradyIntegration : PrinterDiscoveryListener, PrinterUpdateListener {
         LocalBroadcastManager.getInstance(context).sendBroadcast(intent)
     }
 
-    /** Print a bitmap label. Assumes connect() succeeded. Emits broadcasts + toasts like Zebra. */
-    fun printBitmap(context: Context, bitmap: Bitmap) {
-        appContext = context.applicationContext
-        val det = details
-        if (det == null || !connected.get()) {
-            broadcast(context, "error", context.getString(R.string.brady_not_connected))
-            toast(context, context.getString(R.string.brady_not_connected))
-            return
-        }
-        broadcast(context, "status", context.getString(R.string.brady_printing))
-        toast(context, context.getString(R.string.brady_printing))
-        val done = Intent("printer_message")
-        done.putExtra("message", context.getString(R.string.printer_success))
-        done.putExtra("numLabels", 1)
-
-        io.execute {
-            try {
-                val opts = buildPrintingOptions(copies = 1)
-                det.print(context, bitmap, opts, null)
-                broadcast(context, "success", context.getString(R.string.printer_success))
-                toast(context, context.getString(R.string.printer_success))
-            } catch (t: Throwable) {
-                broadcast(context, "error", "Brady print failed: ${t.message}")
-                toast(context, "Brady print failed: ${t.message}")
-                Log.e(TAG, "printBitmap", t)
-            }
-        }
-    }
-
+    /** Print a bitmap label. Assumes connect() succeeded. Emits broadcasts + toasts for status. */
     @JvmStatic
     fun printBitmapCopies(
         context: Context,
@@ -282,7 +251,7 @@ object BradyIntegration : PrinterDiscoveryListener, PrinterUpdateListener {
         }
     }
 
-    /** Optional disconnect (Brady will drop connection on its own after idle). */
+    /** Disconnect (Brady will drop connection on its own after idle). */
     fun disconnect(context: Context) {
         try { details?.disconnect() } catch (_: Throwable) {}
         connected.set(false)
@@ -384,11 +353,11 @@ object BradyIntegration : PrinterDiscoveryListener, PrinterUpdateListener {
         val looper = android.os.Looper.getMainLooper()
         if (android.os.Looper.myLooper() == looper) {
             // already on main
-            android.widget.Toast.makeText(app, msg, android.widget.Toast.LENGTH_SHORT).show()
+            Toast.makeText(app, msg, Toast.LENGTH_SHORT).show()
         } else {
             // post to main
             android.os.Handler(looper).post {
-                android.widget.Toast.makeText(app, msg, android.widget.Toast.LENGTH_SHORT).show()
+                Toast.makeText(app, msg, Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -422,22 +391,6 @@ object BradyIntegration : PrinterDiscoveryListener, PrinterUpdateListener {
         }
     }
 
-
-//    private fun buildPrintingOptions(
-//        dpi: Int = try { details?.getDotsPerInch() ?: 300 } catch (_: Throwable) { 300 },
-//        copies: Int = 1
-//    ): com.bradysdk.api.printerconnection.PrintingOptions {
-//        return com.bradysdk.api.printerconnection.PrintingOptions().apply {
-//            try { this.isCollated = false } catch (_: Throwable) {}
-//            try { this.numberOfCopies = copies.coerceAtLeast(1) } catch (_: Throwable) {}
-//            try { this.dotsPerInch = dpi } catch (_: Throwable) {}
-//            // try { this.isAutoRotate = true } catch (_: Throwable) {}
-//            // try { this.isScaleToFit = true } catch (_: Throwable) {}
-//            //try { this.printQuality =
-//            //    com.bradysdk.api.printerconnection.PrintQuality.Normal } catch (_: Throwable) {}
-//        }
-//    }
-
     private fun buildPrintingOptions(copies: Int = 1): com.bradysdk.api.printerconnection.PrintingOptions {
         val opts = com.bradysdk.api.printerconnection.PrintingOptions()
         // Collation / copies (names vary between SDKs, so we use property access which calls setters)
@@ -447,32 +400,9 @@ object BradyIntegration : PrinterDiscoveryListener, PrinterUpdateListener {
         // DPI (optional; only if a setter exists in this SDK build)
         try { trySetDpiOnOptions(opts, currentDpi()) } catch (_: Throwable) {}
 
-        // Quality / fit (only if present in your SDK)
-        //try { opts.isAutoRotate = true } catch (_: Throwable) {}
-        //try { opts.isScaleToFit = true } catch (_: Throwable) {}
-        //try { opts.printQuality = com.bradysdk.api.printerconnection.PrintQuality.Normal } catch (_: Throwable) {}
+        // TODO: more options?
+
 
         return opts
-    }
-
-    @JvmStatic
-    fun setSelectedByName(name: String) {
-        // Try an exact match among whatever we’ve found so far
-        val match = discovered.firstOrNull { it.name.equals(name, ignoreCase = true) }
-        if (match != null) {
-            selected.set(match)
-        } else {
-            // Force a re-scan for 5s to find the chosen name
-            val ctx = appContext ?: return
-            ensureDiscovery(ctx)
-            discovered.clear()
-            startDiscovery()
-            io.execute {
-                Thread.sleep(5000)
-                val match2 = discovered.firstOrNull { it.name.equals(name, ignoreCase = true) }
-                selected.set(match2)
-                stopDiscovery()
-            }
-        }
     }
 }

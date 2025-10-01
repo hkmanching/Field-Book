@@ -14,7 +14,7 @@ import kotlin.math.roundToInt
 object BradyLabelRenderer {
 
     data class Params(
-        val dpi: Int = 300,          // default if you don't query from printer
+        val dpi: Int = 300,
         val widthMm: Float = 50f,    // label width in millimeters
         val heightMm: Float = 25f,   // label height in millimeters
         val includeQr: Boolean = true

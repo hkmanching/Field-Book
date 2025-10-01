@@ -1,6 +1,5 @@
 package com.fieldbook.tracker.traits;
 
-import android.Manifest;
 import android.app.Activity;
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -46,7 +45,12 @@ public class LabelPrintTraitLayout extends BaseTraitLayout {
 
     private static final String TAG = LabelPrintTraitLayout.class.getSimpleName();
 
+    // Change to generic Label Print
     static public String type = "zebra label print";
+
+    // Added to allow for user to select and store printer brand
+    private static final String PRINTER_PREFS = "printer_prefs";
+    private static final String KEY_BRAND = "brand";
 
     private String[] options;
     private String[] labelCopiesArray;
@@ -111,6 +115,7 @@ public class LabelPrintTraitLayout extends BaseTraitLayout {
         return R.layout.trait_label_print;
     }
 
+    /** Grant Bluetooth Permissions */
     private boolean checkPermissions(Activity act) {
 
         boolean granted = false;
@@ -186,9 +191,8 @@ public class LabelPrintTraitLayout extends BaseTraitLayout {
         }
     };
 
-    private static final String PRINTER_PREFS = "printer_prefs";
-    private static final String KEY_BRAND = "brand";
 
+    /** Operation for choosing printer brand */
     private void setBrand(String brand) {
         // Persist selected brand
         SharedPreferences sp = getContext().getSharedPreferences(PRINTER_PREFS, Context.MODE_PRIVATE);
@@ -197,7 +201,7 @@ public class LabelPrintTraitLayout extends BaseTraitLayout {
 
         if ("Brady".equalsIgnoreCase(brand)) {
             // Switching TO Brady → clear Zebra’s saved device so Zebra will re-prompt if selected later
-            // GeneralKeys.LABEL_PRINT_DEVICE_NAME is what Zebra uses today
+            // GeneralKeys.LABEL_PRINT_DEVICE_NAME is what Zebra uses
             getPrefs().edit().remove(GeneralKeys.LABEL_PRINT_DEVICE_NAME).apply();
         } else {
             // Switching TO Zebra → clear Brady’s cached selections so Brady will re-prompt if selected later
@@ -213,7 +217,7 @@ public class LabelPrintTraitLayout extends BaseTraitLayout {
         ed.apply();
         updateChoosePrinterButton();
 
-        // Optional: quick confirmation toast
+        // Quick confirmation toast
         Toast.makeText(
                 getContext(),
                 getContext().getString(
@@ -231,10 +235,12 @@ public class LabelPrintTraitLayout extends BaseTraitLayout {
                 .getString(KEY_BRAND, "Zebra");
     }
 
+    /** Used later to trigger print path */
     private boolean isBrady() {
         return "Brady".equalsIgnoreCase(getBrand());
     }
 
+    /** UI - update button indicating current printer choice */
     private void updateChoosePrinterButton() {
         if (choosePrinter != null) {
             String display = getContext().getString(
@@ -246,6 +252,7 @@ public class LabelPrintTraitLayout extends BaseTraitLayout {
         }
     }
 
+
     private void setBrandBradyAndSaveName(String deviceName) {
         android.content.SharedPreferences sp =
                 getContext().getSharedPreferences("printer_prefs", android.content.Context.MODE_PRIVATE);
@@ -256,14 +263,16 @@ public class LabelPrintTraitLayout extends BaseTraitLayout {
     }
 
     // Helper to move to DPI to account for default size difference between Brady and Zebra
+    // Will probably change later
     private int getBradyDpi() {
         android.content.SharedPreferences sp =
                 getContext().getSharedPreferences("printer_prefs", android.content.Context.MODE_PRIVATE);
         return sp.getInt("brady_dpi", 300); // default 300
     }
 
+    // Size conversion to mm for label printing
     private float[] getSizeMmForLabel(String sizeName) {
-        // Map your existing size strings to mm (2x1 = 50.8 x 25.4; 3x2 = 76.2 x 50.8)
+        // Map existing size strings to mm (2x1 = 50.8 x 25.4; 3x2 = 76.2 x 50.8)
         // (simple/detailed are the same physical size)
         if (sizeName.equals(simpleSmall) || sizeName.equals(detailedSmall)) {
             return new float[]{50.8f, 25.4f};
@@ -276,10 +285,13 @@ public class LabelPrintTraitLayout extends BaseTraitLayout {
     @Override
     public void init(Activity act) {
 
+        // Only change with Brady Integration is button choose printer brand
+
         mActivity = act;
 
         connectPrinter = act.findViewById(R.id.connectPrinterButton);
         printLabel = act.findViewById(R.id.printLabelButton);
+        // Adding choose printer button
         choosePrinter = act.findViewById(R.id.choosePrinterButton);
         updateChoosePrinterButton();
 
@@ -419,6 +431,7 @@ public class LabelPrintTraitLayout extends BaseTraitLayout {
 
         }
 
+        // Action when choose printer button clicked
         choosePrinter.setOnClickListener(v -> {
             final String[] brands = new String[] {
                     getContext().getString(R.string.printer_brand_zebra),
@@ -436,6 +449,7 @@ public class LabelPrintTraitLayout extends BaseTraitLayout {
                         String chosen = (sel == 1) ? "Brady" : "Zebra";
                         setBrand(chosen);
 
+                        // Quick pop-up message indicating which printer was chosen
                         Toast.makeText(
                                 getContext(),
                                 getContext().getString(R.string.printer_brand_selected,
@@ -448,15 +462,19 @@ public class LabelPrintTraitLayout extends BaseTraitLayout {
                     .show();
         });
 
+        // Action when connect button clicked
         connectPrinter.setOnClickListener(view -> {
-            Toast.makeText(getContext(), "Connect tapped", Toast.LENGTH_SHORT).show();
+            Toast.makeText(getContext(), "Connect tapped", Toast.LENGTH_SHORT).show(); //adding for debugging issues with Brady connection
             android.util.Log.d("LabelPrintTraitLayout", "Connect tapped; isBrady=" + isBrady());
 
+            // Double checking bluetooth permissions (more connection debugging)
             if (!checkPermissions(mActivity)) {
                 Toast.makeText(getContext(), R.string.permission_ask_bluetooth, Toast.LENGTH_SHORT).show();
                 return;
             }
 
+            // Adding pop-up messages indicating the printer path based on printer chosen (checking correct paths triggered)
+            // Also, stores device name based on path requirements (trying to leave Zebra functionality alone.
             if (isBrady()) {
                 Toast.makeText(getContext(), "Using BRADY path", Toast.LENGTH_SHORT).show();
                 BradyIntegration.INSTANCE.pickDevice(mActivity, pickedName -> {
@@ -479,14 +497,16 @@ public class LabelPrintTraitLayout extends BaseTraitLayout {
          * More info on prototyping: https://refactoring.guru/design-patterns/prototype
          */
         /* Modified to add Brady Integration with existing Zebra Logic */
+        /* Action for Print Button */
         printLabel.setOnClickListener(view -> {
 
+            // Double check Bluetooth Permissions
             if (!checkPermissions(mActivity)) {
                 Toast.makeText(getContext(), R.string.permission_ask_bluetooth, Toast.LENGTH_SHORT).show();
                 return;
             }
 
-            // Build the label options (same as you already do above)
+            // Build the label options (same as before)
             String size = labelsize.getSelectedItem().toString();
             String text1 = getValueFromSpinner(textfield1, options);
             String text2 = getValueFromSpinner(textfield2, options);
@@ -494,7 +514,7 @@ public class LabelPrintTraitLayout extends BaseTraitLayout {
             String text4 = getValueFromSpinner(textfield4, options);
             String barcode = getValueFromSpinner(barcodefield, options);
 
-            // Save spinner prefs (same as you do now)
+            // Save label spinner prefs
             SharedPreferences.Editor ed = getPrefs().edit();
             ed.putString("SIZE", size);
             if (textfield1 != null && textfield1.getSelectedItem() != null) {
@@ -520,7 +540,9 @@ public class LabelPrintTraitLayout extends BaseTraitLayout {
             if (labelcopies == null) return;
             int copiespos = labelcopies.getSelectedItemPosition();
 
+            /* Brady Printer Path */
             if (isBrady()) {
+                // Pop-up message if Brady is not connected
                 if (!BradyIntegration.INSTANCE.isConnected()) {
                     Toast.makeText(getContext(), R.string.brady_not_connected, Toast.LENGTH_SHORT).show();
                     return;
@@ -540,15 +562,16 @@ public class LabelPrintTraitLayout extends BaseTraitLayout {
                     secondary = text2;
                 }
 
+                // option to exclude barcode
                 boolean includeQr = !barcode.isEmpty();
                 String qrData = includeQr ? barcode : null;
 
-                float[] mm = getSizeMmForLabel(size);
+                float[] mm = getSizeMmForLabel(size); // used for DPI calculation
                 int dpi = getBradyDpi();
                 BradyLabelRenderer.Params params =
                         new BradyLabelRenderer.Params(dpi, mm[0], mm[1], includeQr);
 
-                // Render once (reused for all copies)
+                // Render once with BradyLabelRenderer (reused for all copies)
                 Bitmap bmp = BradyLabelRenderer.INSTANCE.render(primary, secondary, qrData, params);
 
                 // Same TTS as Zebra
@@ -563,10 +586,10 @@ public class LabelPrintTraitLayout extends BaseTraitLayout {
                 String plotId = activity.getRangeBox().getPlotID();
                 TraitObject trait = activity.getCurrentTrait();
 
-                String traitId = trait.getId();          // e.g. trait.getId()
-                String traitFormat = trait.getFormat();  // e.g. trait.getFormat()
+                String traitId = trait.getId();
+                String traitFormat = trait.getFormat();
 
-                // Fire the Brady job; it will print N copies and then broadcast
+                // Fire the Brady job; print N copies and then broadcast
                 // "printer_message" with message + numLabels + plotId + traitId + traitFormat.
                 BradyIntegration.INSTANCE.printBitmapCopies(
                         getContext(),

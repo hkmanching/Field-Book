@@ -26,7 +26,6 @@ import com.fieldbook.tracker.dialogs.ListAddDialog;
 import com.fieldbook.tracker.utilities.DocumentTreeUtil;
 import com.fieldbook.tracker.utilities.NearbyShareUtil;
 import com.fieldbook.tracker.utilities.ZipUtil;
-import com.fieldbook.tracker.utilities.BradyPrinterTestActivity;
 import com.fieldbook.tracker.BuildConfig;
 
 import java.io.ObjectInputStream;
@@ -77,24 +76,6 @@ public class PreferencesFragment extends BasePreferenceFragment implements Nearb
         ((PreferencesActivity) this.getActivity()).getSupportActionBar().setTitle(getString(R.string.settings_advanced));
         setHasOptionsMenu(true);
 
-
-        // Optional: hide the dev section in release builds
-        PreferenceCategory devCat = findPreference("dev_tools_category");
-        if (devCat != null) {
-            devCat.setVisible(BuildConfig.DEBUG);
-        }
-
-        Preference bradyTest = findPreference("brady_printer_test");
-        if (bradyTest != null) {
-            // Also gate the item itself (optional)
-            bradyTest.setVisible(BuildConfig.DEBUG);
-
-            bradyTest.setOnPreferenceClickListener(pref -> {
-                Intent i = new Intent(requireContext(), BradyPrinterTestActivity.class);
-                startActivity(i);
-                return true;
-            });
-        }
     }
 
     public void onSearchResultClicked(SearchPreferenceResult result) {
