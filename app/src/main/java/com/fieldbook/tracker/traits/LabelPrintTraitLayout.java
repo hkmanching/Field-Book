@@ -18,6 +18,8 @@ import android.widget.Spinner;
 import android.widget.Toast;
 import android.graphics.Bitmap;
 
+import androidx.annotation.IdRes;
+import androidx.annotation.Nullable;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import androidx.localbroadcastmanager.content.LocalBroadcastManager;
@@ -40,6 +42,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Calendar;
 import java.util.HashMap;
+import java.util.Locale;
 
 public class LabelPrintTraitLayout extends BaseTraitLayout {
 
@@ -52,6 +55,16 @@ public class LabelPrintTraitLayout extends BaseTraitLayout {
     private static final String PRINTER_PREFS = "printer_prefs";
     private static final String KEY_BRAND = "brand";
 
+    // Per-brand stored selections for label sizes
+    private static final String PREF_SIZE_ZEBRA = "SIZE_ZEBRA";
+    private static final String PREF_SIZE_BRADY = "SIZE_BRADY";
+
+    // Brady Size Options - can modify easily here to add different cartridges
+    private static final String[] BRADY_LABEL_SIZES = new String[] {
+            "0.75\" x 1.26\"",   // 32 mm
+            "0.75\" x 2.36\""    // 60 mm
+    };
+
     private String[] options;
     private String[] labelCopiesArray;
     private String[] labelSizeArray;
@@ -61,7 +74,7 @@ public class LabelPrintTraitLayout extends BaseTraitLayout {
     private String simpleLarge;
     private String detailedLarge;
     private ArrayList<String> optionsList;
-    private ArrayAdapter<String> sizeArrayAdapter;
+    // private ArrayAdapter<String> sizeArrayAdapter;
     private ArrayAdapter<String> fieldArrayAdapter;
     private ArrayAdapter<String> copiesArrayAdapter;
 
@@ -74,7 +87,8 @@ public class LabelPrintTraitLayout extends BaseTraitLayout {
     private Spinner labelcopies;
 
     private FloatingActionButton connectPrinter;
-    private ImageView label;
+    private ImageView labelPreview;
+
     private FloatingActionButton printLabel;
     private MaterialButton choosePrinter;
 
@@ -114,6 +128,8 @@ public class LabelPrintTraitLayout extends BaseTraitLayout {
     public int layoutId() {
         return R.layout.trait_label_print;
     }
+
+
 
     /** Grant Bluetooth Permissions */
     private boolean checkPermissions(Activity act) {
@@ -205,11 +221,11 @@ public class LabelPrintTraitLayout extends BaseTraitLayout {
             getPrefs().edit().remove(GeneralKeys.LABEL_PRINT_DEVICE_NAME).apply();
         } else {
             // Switching TO Zebra → clear Brady’s cached selections so Brady will re-prompt if selected later
-            ed.remove("printer_device_name"); // display name we stored for Brady
-            ed.remove("printer_mac");         // if you ever stored MAC for Brady
+            ed.remove("printer_device_name"); // display name stored for Brady
+            ed.remove("printer_mac");         // just in case we move to storing MAC for Brady
             ed.remove("brady_dpi");           // DPI cached on connect
             try {
-                // Also drop any in-memory Brady connection
+                // Drop any in-memory Brady connection
                 com.fieldbook.tracker.printing.brady.BradyIntegration.INSTANCE.disconnect(getContext());
             } catch (Throwable ignore) { /* no-op if class not present */ }
         }
@@ -230,6 +246,7 @@ public class LabelPrintTraitLayout extends BaseTraitLayout {
         ).show();
     }
 
+    /** Get brand from prefs */
     private String getBrand() {
         return getContext().getSharedPreferences(PRINTER_PREFS, Context.MODE_PRIVATE)
                 .getString(KEY_BRAND, "Zebra");
@@ -252,7 +269,7 @@ public class LabelPrintTraitLayout extends BaseTraitLayout {
         }
     }
 
-
+    /** Set Brady as Brand and save to prefs */
     private void setBrandBradyAndSaveName(String deviceName) {
         android.content.SharedPreferences sp =
                 getContext().getSharedPreferences("printer_prefs", android.content.Context.MODE_PRIVATE);
@@ -262,22 +279,342 @@ public class LabelPrintTraitLayout extends BaseTraitLayout {
                 .apply();
     }
 
-    // Helper to move to DPI to account for default size difference between Brady and Zebra
-    // Will probably change later
-    private int getBradyDpi() {
-        android.content.SharedPreferences sp =
-                getContext().getSharedPreferences("printer_prefs", android.content.Context.MODE_PRIVATE);
-        return sp.getInt("brady_dpi", 300); // default 300
+    // Highlighting section where Brand-aware size helpers are
+
+    /** Return the size options for the current brand. */
+    private String[] getSizeOptionsForCurrentBrand() {
+        return isBrady() ? BRADY_LABEL_SIZES : labelSizeArray; // Zebra uses existing labelSizeArray
     }
 
-    // Size conversion to mm for label printing
-    private float[] getSizeMmForLabel(String sizeName) {
-        // Map existing size strings to mm (2x1 = 50.8 x 25.4; 3x2 = 76.2 x 50.8)
-        // (simple/detailed are the same physical size)
-        if (sizeName.equals(simpleSmall) || sizeName.equals(detailedSmall)) {
-            return new float[]{50.8f, 25.4f};
+    /** Return the per-brand preference key for saving the selected size. */
+    private String getSizePrefKeyForCurrentBrand() {
+        return isBrady() ? PREF_SIZE_BRADY : PREF_SIZE_ZEBRA;
+    }
+
+    /** Persist the selected size under the current brand's key. */
+    private void persistSelectedSizeForCurrentBrand(String sizeText) {
+        getPrefs().edit().putString(getSizePrefKeyForCurrentBrand(), sizeText).apply();
+    }
+
+    /** Update the SIZE spinner for the current brand. */
+    private void updateSizeSpinnerForCurrentBrand() {
+        // Make sure the spinner exists
+        ensureViewsBound();
+        if (labelsize == null || getContext() == null) {
+            // Can't proceed safely yet; return quietly
+            return;
+        }
+
+        String[] sizes = getSizeOptionsForCurrentBrand();
+
+        ArrayAdapter<String> adapter = new ArrayAdapter<>(
+                getContext(),
+                R.layout.custom_spinner_layout,
+                sizes
+        );
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+
+
+        // Set adapter & restore selection (listeners run on UI thread in these callbacks)
+        labelsize.setAdapter(adapter);
+
+        String saved = getPrefs().getString(getSizePrefKeyForCurrentBrand(), sizes.length > 0 ? sizes[0] : "");
+        int pos = adapter.getPosition(saved);
+        if (pos < 0) pos = 0;
+        labelsize.setSelection(pos, false);
+
+        // Update preview/template
+        updateDetailedVisibilityForSelectedSize();
+    }
+
+    private void updateDetailedVisibilityForSelectedSize() {
+        ensureViewsBound();
+        if (labelPreview == null) return;
+
+        Object sel = (labelsize != null) ? labelsize.getSelectedItem() : null;
+        String sizeText = (sel == null) ? null : sel.toString();
+
+        if (!isBrady()) {
+            // === ZEBRA: legacy two-image behavior on background ===
+            int zebraRes = resolveZebraTemplateDrawableRes(sizeText);
+
+            if (zebraRes != 0) {
+                // Clear any src so background shows exclusively
+                labelPreview.setImageDrawable(null);
+                labelPreview.setBackgroundResource(zebraRes);
+                labelPreview.setVisibility(View.VISIBLE);
+            } else {
+                // Unknown size: hide
+                labelPreview.setImageDrawable(null);
+                labelPreview.setBackgroundResource(0);
+                labelPreview.setVisibility(View.GONE);
+            }
+
+            // Ensure UI refresh
+            labelPreview.requestLayout();
+            labelPreview.invalidate();
+            return;
+        }
+
+        // === BRADY: use src image; clear background ===
+        int bradyRes = resolveBradyTemplateDrawableRes(sizeText);
+        if (bradyRes != 0) {
+            labelPreview.setBackgroundResource(0);
+            labelPreview.setImageResource(bradyRes);
+            labelPreview.setVisibility(View.VISIBLE);
         } else {
-            return new float[]{76.2f, 50.8f};
+            labelPreview.setImageDrawable(null);
+            labelPreview.setBackgroundResource(0);
+            labelPreview.setVisibility(View.GONE);
+        }
+        labelPreview.requestLayout();
+        labelPreview.invalidate();
+    }
+
+    private void migrateOldSizePrefIfPresent() {
+        final String LEGACY_SIZE_KEY = "SIZE";
+        if (getPrefs().contains(LEGACY_SIZE_KEY)) {
+            String old = getPrefs().getString(LEGACY_SIZE_KEY, null);
+            if (old != null && !old.isEmpty()) {
+                // Seed both brands with the legacy value
+                getPrefs().edit()
+                        .putString(PREF_SIZE_ZEBRA, old)
+                        .putString(PREF_SIZE_BRADY, old)
+                        .remove(LEGACY_SIZE_KEY) // remove legacy key
+                        .apply();
+            } else {
+                // remove empty legacy key
+                getPrefs().edit().remove(LEGACY_SIZE_KEY).apply();
+            }
+        }
+    }
+
+    // Normalize: lowercase + remove spaces, underscores, hyphens, quotes
+    // had issues with preview rendering after brand aware changes
+    private String normKey(String s) {
+        if (s == null) return "";
+        return s.toLowerCase(Locale.US).replaceAll("[\\s_\\-\\\"]+", "");
+    }
+
+    // Accepts many variants, e.g. "Detailed - Small", "detailedSmall", "DETAILED"
+    private boolean isZebraDetailedSize(String sizeText) {
+        String k = normKey(sizeText);
+        // Exact variants commonly seen
+        if (k.equals("detailedsmall") || k.equals("detailedlarge")) return true;
+        // Generic catch-all: any option that contains "detailed"
+        return k.contains("detailed");
+    }
+
+    // Accepts many variants, e.g. "Simple Large", "simple_large", "SIMPLE"
+    private boolean isZebraSimpleSize(String sizeText) {
+        String k = normKey(sizeText);
+        if (k.equals("simplesmall") || k.equals("simplelarge")) return true;
+        return k.contains("simple");
+    }
+
+    /** Map Zebra size text to the legacy two drawables; 0 if unknown. */
+    private int resolveZebraTemplateDrawableRes(String sizeText) {
+        if (isZebraDetailedSize(sizeText)) return R.drawable.label_detailed;
+        if (isZebraSimpleSize(sizeText))   return R.drawable.label_simple;
+        return 0;
+    }
+
+
+    private int resolveBradyTemplateDrawableRes(String sizeText) {
+        String key = bradyKeyFromSizeText(sizeText);
+        String resName = "label_template_brady_" + key; // e.g., label_template_brady_075x150
+        int resId = getResources().getIdentifier(resName, "drawable", getContext().getPackageName());
+        if (resId != 0) return resId;
+
+        // Fallback to brand default, then generic default
+        int brandDefault = getResources().getIdentifier("label_template_brady_default", "drawable", getContext().getPackageName());
+        if (brandDefault != 0) return brandDefault;
+
+        return getResources().getIdentifier("label_template_default", "drawable", getContext().getPackageName());
+    }
+
+
+    private void ensureViewsBound() {
+        if (labelsize == null) {
+            try {
+                labelsize = findViewById(R.id.labelsize);
+            } catch (Throwable ignore) { }
+            if (labelsize == null && mActivity != null) {
+                labelsize = mActivity.findViewById(R.id.labelsize);
+            }
+        }
+
+        if (labelPreview == null) {
+            try {
+                View v = findViewById(R.id.labelPreview);
+                if (v instanceof ImageView) {
+                    labelPreview = (ImageView) v;
+                }
+            } catch (Throwable ignore) { }
+            if (labelPreview == null && mActivity != null) {
+                View v = mActivity.findViewById(R.id.labelPreview);
+                if (v instanceof ImageView) {
+                    labelPreview = (ImageView) v;
+                }
+            }
+        }
+    }
+
+    // Map the visible Brady size text from the spinner to a normalized key used in drawable names.
+    private String bradyKeyFromSizeText(String sizeText) {
+        if (sizeText == null) return "default";
+        String raw = sizeText.trim();
+
+        // Exact matches first (your spinner strings)
+        if (raw.equals("0.75\" x 1.26\"")) return "075x126";
+        if (raw.equals("0.75\" x 2.36\"")) return "075x236";
+
+        // Robust parsing for minor variants
+        String k = raw.toLowerCase(Locale.US)
+                .replace("×", "x")
+                .replace("\"", "")
+                .replace("inches", "")
+                .replace("inch", "")
+                .replace("in", "")
+                .replace(" ", "");
+        if (k.contains("0.75x1.26") || k.contains("1.26")) return "075x126";
+        if (k.contains("0.75x2.36") || k.contains("2.36")) return "075x236";
+
+        return "default";
+    }
+
+
+    // Map Brady size spinner text to physical mm (width = length; height = 0.75")
+    private static final float INCH_TO_MM = 25.4f;
+
+    private static class BradyDims {
+        final float reqTotalMm; // requested TOTAL (includes leader)
+        final float tapeHeightMm;
+        BradyDims(float total, float h) { this.reqTotalMm = total; this.tapeHeightMm = h; }
+    }
+
+    // Mechanical leader we observe on M211 (tune if needed)
+    private static final float BRADY_LEADER_MM = 10.0f;
+
+    // Convert requested TOTAL length → effective FEED length
+    private float effectiveFeedMm(float requestedTotalMm) {
+        // Don't allow absurdly small jobs; 20 mm min is safe
+        return Math.max(20.0f, requestedTotalMm - BRADY_LEADER_MM);
+    }
+
+    private BradyDims getBradyDimsForSize(String sizeText) {
+        final float tapeHeightMm = 0.75f * INCH_TO_MM; // 19.05 mm
+        if (sizeText == null) return new BradyDims(32.0f, tapeHeightMm);
+
+        String s = sizeText.trim().toLowerCase(Locale.US)
+                .replace("×", "x").replace("\"","").replace(" ", "");
+        if (s.contains("0.75x1.26") || s.contains("1.26")) return new BradyDims(32.0f, tapeHeightMm);
+        if (s.contains("0.75x2.36") || s.contains("2.36")) return new BradyDims(60.0f, tapeHeightMm);
+        return new BradyDims(32.0f, tapeHeightMm);
+    }
+
+    private float bradyPrintedHeightMm(boolean isSmall) {
+        if (isSmall) {
+            return 0.75f * INCH_TO_MM; // 19.05 mm: allows 15mm QR + ~2.5mm text area
+        } else {
+            double tapeWidthIn = BradyIntegration.INSTANCE.supplyWidthInches(); // e.g., 0.75
+            double overrideIn = tapeWidthIn * 0.90;
+            return (float) (overrideIn * 25.4);
+        }
+    }
+
+    // ---- Visibility helpers ----, messed up from brand-aware changes
+    private @Nullable View findViewOrNull(@IdRes int id) {
+        try { return mActivity.findViewById(id); } catch (Throwable t) { return null; }
+    }
+
+    private void setVisible(@Nullable View v, boolean visible) {
+        if (v != null) v.setVisibility(visible ? View.VISIBLE : View.GONE);
+    }
+
+    private String getSelectedSizeTextOrEmpty() {
+        Object sel = (labelsize != null) ? labelsize.getSelectedItem() : null;
+        return (sel == null) ? "" : sel.toString();
+    }
+
+    // MM-based checks so we never depend on the spinner text formatting
+    private boolean isBradySmallSelected() {
+        if (!isBrady()) return false;
+        BradyDims dims = getBradyDimsForSize(getSelectedSizeTextOrEmpty());
+        // small == 32 mm total in your current Brady config
+        return Math.abs(dims.reqTotalMm - 32.0f) < 1.0f;
+    }
+
+    private boolean isBradyLongSelected() {
+        if (!isBrady()) return false;
+        BradyDims dims = getBradyDimsForSize(getSelectedSizeTextOrEmpty());
+        // long == 60 mm total in your current Brady config
+        return Math.abs(dims.reqTotalMm - 60.0f) < 1.0f;
+    }
+
+    private void setVisibleDeep(@IdRes int id, boolean visible) {
+        View v = mActivity.findViewById(id);
+        if (v != null) v.setVisibility(visible ? View.VISIBLE : View.GONE);
+        // Also toggle immediate parent container (common pattern in this trait layout)
+        if (v != null && v.getParent() instanceof View) {
+            View parent = (View) v.getParent();
+            parent.setVisibility(visible ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    /**
+     * Toggle visibility of extra text fields and barcode based on brand + size.
+     * Exact IDs provided:
+     *   - textview2, textview3, textview4, barcodefield
+     * We leave textview1 alone (always visible).
+     */
+    private void updateFieldRowsVisibilityForBrandAndSize() {
+        if (isBrady()) {
+            if (isBradySmallSelected()) {
+                // Small Brady (32 mm): only text1 + barcode
+                setVisibleDeep(R.id.textfield2,   false);
+                setVisibleDeep(R.id.textfield3,   false);
+                setVisibleDeep(R.id.textfield4,   false);
+                setVisibleDeep(R.id.barcodefield, true);
+                return;
+            }
+            if (isBradyLongSelected()) {
+                // Long Brady (60 mm): text1 + text2 + text3 + barcode
+                setVisibleDeep(R.id.textfield2,   true);
+                setVisibleDeep(R.id.textfield3,   false);
+                setVisibleDeep(R.id.textfield4,   false); // flip to true if you want a 4th line
+                setVisibleDeep(R.id.barcodefield, true);
+                return;
+            }
+            // Brady fallback (unknown size): minimal
+            setVisibleDeep(R.id.textfield2,   false);
+            setVisibleDeep(R.id.textfield3,   false);
+            setVisibleDeep(R.id.textfield4,   false);
+            setVisibleDeep(R.id.barcodefield, true);
+            return;
+        }
+
+        // ZEBRA: preserve legacy simple/detailed logic by matching your Zebra labels exactly
+        String size = getSelectedSizeTextOrEmpty();
+        boolean isDetailed = size.equals(detailedSmall) || size.equals(detailedLarge);
+        boolean isSimple   = size.equals(simpleSmall)   || size.equals(simpleLarge);
+
+        if (isDetailed) {
+            setVisibleDeep(R.id.textfield2,   true);
+            setVisibleDeep(R.id.textfield3,   true);
+            setVisibleDeep(R.id.textfield4,   true);
+            setVisibleDeep(R.id.barcodefield, true);
+        } else if (isSimple) {
+            setVisibleDeep(R.id.textfield2,   false);   // legacy "simple" used a secondary
+            setVisibleDeep(R.id.textfield3,   false);
+            setVisibleDeep(R.id.textfield4,   false);
+            setVisibleDeep(R.id.barcodefield, true);
+        } else {
+            // Unknown Zebra size → safe default
+            setVisibleDeep(R.id.textfield2,   true);
+            setVisibleDeep(R.id.textfield3,   true);
+            setVisibleDeep(R.id.textfield4,   true);
+            setVisibleDeep(R.id.barcodefield, true);
         }
     }
 
@@ -287,6 +624,7 @@ public class LabelPrintTraitLayout extends BaseTraitLayout {
 
         // Only change with Brady Integration is button choose printer brand
 
+        ensureViewsBound();
         mActivity = act;
 
         connectPrinter = act.findViewById(R.id.connectPrinterButton);
@@ -314,8 +652,11 @@ public class LabelPrintTraitLayout extends BaseTraitLayout {
         detailedLarge = "3\" x 2\" " + getContext().getString(R.string.trait_layout_print_label_detailed_text);
 
         labelSizeArray = new String[]{simpleLarge, detailedLarge, simpleSmall, detailedSmall};
-        sizeArrayAdapter = new ArrayAdapter<>(
-                getContext(), R.layout.custom_spinner_layout, labelSizeArray);
+        labelPreview = act.findViewById(R.id.labelPreview);
+
+        migrateOldSizePrefIfPresent();
+        updateSizeSpinnerForCurrentBrand();
+
 
         labelCopiesArray = new String[]{"1", "2", "3", "4", "5", "6", "7", "8", "9", "10"};
         copiesArrayAdapter = new ArrayAdapter<>(
@@ -329,7 +670,8 @@ public class LabelPrintTraitLayout extends BaseTraitLayout {
         barcodefield = act.findViewById(R.id.barcodefield);
         labelcopies = act.findViewById(R.id.labelcopies);
 
-        labelsize.setAdapter(sizeArrayAdapter);
+        // labelsize.setAdapter(sizeArrayAdapter);
+        labelsize.setEnabled(true);
         textfield1.setAdapter(fieldArrayAdapter);
         textfield2.setAdapter(fieldArrayAdapter);
         textfield3.setAdapter(fieldArrayAdapter);
@@ -337,9 +679,11 @@ public class LabelPrintTraitLayout extends BaseTraitLayout {
         barcodefield.setAdapter(fieldArrayAdapter);
         labelcopies.setAdapter(copiesArrayAdapter);
 
-        label = act.findViewById(R.id.labelPreview);
 
-        label.requestFocus();
+
+        labelPreview.requestFocus();
+
+        updateFieldRowsVisibilityForBrandAndSize();
     }
 
     @Override
@@ -351,33 +695,28 @@ public class LabelPrintTraitLayout extends BaseTraitLayout {
             // Change spinner visibility, label example image for detailed label option
             labelsize.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
 
+
                 @Override
-                public void onItemSelected(AdapterView<?> arg0, View arg1,
-                                           int pos, long arg3) {
-                    Log.d(TAG, labelsize.getSelectedItem().toString());
+                public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
+                    // Persist size under the current brand's key
+                    String selectedSize = parent.getItemAtPosition(pos).toString();
+                    persistSelectedSizeForCurrentBrand(selectedSize);
 
-                    if (labelsize.getSelectedItem().toString().equals(detailedLarge) || labelsize.getSelectedItem().toString().equals(detailedSmall)) {
-                        ((View) textfield2.getParent()).setVisibility(View.VISIBLE);
-                        ((View) textfield3.getParent()).setVisibility(View.VISIBLE);
-                        ((View) textfield4.getParent()).setVisibility(View.VISIBLE);
-                        label.setBackgroundResource(R.drawable.label_detailed);
-                    } else { //else setVisibility(View.GONE) for text spinners=
-                        ((View) textfield2.getParent()).setVisibility(View.GONE);
-                        ((View) textfield3.getParent()).setVisibility(View.GONE);
-                        ((View) textfield4.getParent()).setVisibility(View.GONE);
-                        label.setBackgroundResource(R.drawable.label_simple);
-                    }
-
+                    // Keep existing behavior
+                    updateDetailedVisibilityForSelectedSize();
+                    updateFieldRowsVisibilityForBrandAndSize();
                 }
 
                 @Override
-                public void onNothingSelected(AdapterView<?> arg0) {
+                public void onNothingSelected(AdapterView<?> parent) { }
 
-                }
             });
 
-            //region SpinnersEnabledFix
-            labelsize.setSelection(sizeArrayAdapter.getPosition(getPrefs().getString("SIZE", labelSizeArray[0])));
+            // Migrate old size pref if present on first run after update
+            migrateOldSizePrefIfPresent();
+
+            // change so size spinner updates when brand is chosen
+            updateSizeSpinnerForCurrentBrand();
             labelsize.setEnabled(true);
 
             textfield1.setSelection(fieldArrayAdapter.getPosition(getPrefs().getString("TEXT", options[1])));
@@ -446,10 +785,21 @@ public class LabelPrintTraitLayout extends BaseTraitLayout {
                     .setPositiveButton(android.R.string.ok, (dialog, whichButton) -> {
                         int sel = ((AlertDialog) dialog).getListView().getCheckedItemPosition();
                         if (sel < 0) sel = checked;
+
+                        // Map UI selection to brand
                         String chosen = (sel == 1) ? "Brady" : "Zebra";
+
+                        // 1) Persist the chosen brand (existing helper)
                         setBrand(chosen);
 
-                        // Quick pop-up message indicating which printer was chosen
+                        // 2) Rebuild the SIZE spinner for the newly selected brand
+                        updateSizeSpinnerForCurrentBrand();
+
+                        // 3)If other UI depends on brand+size
+                        updateDetailedVisibilityForSelectedSize();
+                        updateFieldRowsVisibilityForBrandAndSize();
+
+                        // Feedback toast (existing behavior)
                         Toast.makeText(
                                 getContext(),
                                 getContext().getString(R.string.printer_brand_selected,
@@ -542,62 +892,90 @@ public class LabelPrintTraitLayout extends BaseTraitLayout {
 
             /* Brady Printer Path */
             if (isBrady()) {
-                // Pop-up message if Brady is not connected
                 if (!BradyIntegration.INSTANCE.isConnected()) {
                     Toast.makeText(getContext(), R.string.brady_not_connected, Toast.LENGTH_SHORT).show();
                     return;
                 }
 
-                // Primary/secondary text from the same fields already used
-                boolean detailed = size.equals(detailedSmall) || size.equals(detailedLarge);
-                String primary = text1;
-                String secondary;
-                if (detailed) {
-                    StringBuilder sb = new StringBuilder();
-                    if (!text2.isEmpty()) sb.append(text2);
-                    if (!text3.isEmpty()) { if (sb.length() > 0) sb.append(" · "); sb.append(text3); }
-                    if (!text4.isEmpty()) { if (sb.length() > 0) sb.append(" · "); sb.append(text4); }
-                    secondary = sb.toString();
+                // Resolve selection
+                Object sel = (labelsize != null) ? labelsize.getSelectedItem() : null;
+                String sizeText = (sel == null) ? "" : sel.toString();
+                BradyDims dimsSel = getBradyDimsForSize(sizeText);
+
+                // Determine which layout
+                boolean isSmall = Math.abs(dimsSel.reqTotalMm - 32.0f) < 0.6f;
+                boolean isLong  = Math.abs(dimsSel.reqTotalMm - 60.0f) < 0.6f;
+
+                // EFFECTIVE FEED length (total - leader)
+                float widthMmEffective = effectiveFeedMm(dimsSel.reqTotalMm);
+
+                // Printed height across head (full height for small so QR can be ≥15 mm)
+                float heightMm = bradyPrintedHeightMm(isSmall);
+
+                int dpi = BradyIntegration.INSTANCE.currentDpi();
+
+                // Build lines and QR data:
+                // Small (32 total): rotate 90° left; QR big; one line under QR (text1)
+                // Long (60 total):  QR left; line1 = QR content; line2 = text1; line3 = text2 (avoid duplicates)
+                BradyLabelRenderer.LayoutStyle layout;
+                String line1, line2, line3;
+                String qrData;
+
+                if (isSmall) {
+                    layout = BradyLabelRenderer.LayoutStyle.STACKED_QR_TOP;
+                    qrData = !barcode.isEmpty() ? barcode : (text1.isEmpty() ? " " : text1);
+                    line1  = text1; // single line under the QR
+                    line2  = "";
+                    //line3  = "";
                 } else {
-                    secondary = text2;
+                    layout = BradyLabelRenderer.LayoutStyle.SIDE_QR_LEFT;
+                    boolean hasBarcode = !barcode.isEmpty();
+                    qrData = hasBarcode ? barcode : (text1.isEmpty() ? " " : text1);
+
+                    if (hasBarcode) {
+                        line1 = text1;   // first line = QR content
+                        line2 = text2;    // two additional lines:
+                        //line3 = text3;    // (change to text3 if preferred)
+                    } else {
+                        line1 = text1;    // avoid duplicates if no barcode
+                        line2 = text2;
+                        //line3 = text3;
+                    }
                 }
 
-                // option to exclude barcode
-                boolean includeQr = !barcode.isEmpty();
-                String qrData = includeQr ? barcode : null;
-
-                float[] mm = getSizeMmForLabel(size); // used for DPI calculation
-                int dpi = getBradyDpi();
+                // Render — for small: rotate left 90°
                 BradyLabelRenderer.Params params =
-                        new BradyLabelRenderer.Params(dpi, mm[0], mm[1], includeQr);
+                        new BradyLabelRenderer.Params(
+                                dpi,
+                                /* widthMm (FEED) */ widthMmEffective,
+                                /* heightMm       */ heightMm,
+                                /* layout         */ layout,
+                                /* rotateLeft90   */ isSmall,
+                                /* forceSingleLine*/ true
+                        );
 
-                // Render once with BradyLabelRenderer (reused for all copies)
-                Bitmap bmp = BradyLabelRenderer.INSTANCE.render(primary, secondary, qrData, params);
+                Bitmap bmp = BradyLabelRenderer.INSTANCE.render(line1, line2, qrData, params);
 
-                // Same TTS as Zebra
+                // Tell integration the exact mm we rendered (so it prints inches 1:1 internally)
+                BradyIntegration.INSTANCE.applyMediaSize(getContext(), widthMmEffective, heightMm, dpi);
+
+                // TTS + copies
                 String printing = getContext().getString(R.string.trait_print_label_success);
                 triggerTts(printing);
-
-                // Copies: position is zero-based, so add 1
                 int copies = copiespos + 1;
 
-                // Retrieve plotId and trait info like Zebra path
+                // Metadata (unchanged)
                 CollectActivity activity = (CollectActivity) getContext();
                 String plotId = activity.getRangeBox().getPlotID();
                 TraitObject trait = activity.getCurrentTrait();
 
-                String traitId = trait.getId();
-                String traitFormat = trait.getFormat();
-
-                // Fire the Brady job; print N copies and then broadcast
-                // "printer_message" with message + numLabels + plotId + traitId + traitFormat.
                 BradyIntegration.INSTANCE.printBitmapCopies(
                         getContext(),
                         bmp,
                         copies,
                         plotId,
-                        traitId,
-                        traitFormat
+                        trait.getId(),
+                        trait.getFormat()
                 );
 
                 return;
@@ -725,4 +1103,6 @@ public class LabelPrintTraitLayout extends BaseTraitLayout {
         if (value == null) return "";
         return value;
     }
+
+
 }

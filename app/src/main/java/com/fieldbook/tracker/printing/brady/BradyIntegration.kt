@@ -46,6 +46,75 @@ object BradyIntegration : PrinterDiscoveryListener, PrinterUpdateListener {
     private val io = Executors.newSingleThreadExecutor()
     private var appContext: Context? = null
 
+    // Holds the selected physical media for the next Brady print job.
+    private data class MediaSpec(
+        val widthMm: Float,   // label length
+        val heightMm: Float,  // label height
+        val dpi: Int
+    )
+
+    // Set by applyMediaSize(...) before printing; read inside buildPrintingOptions(...)
+    @Volatile
+    private var pendingMediaSpec: MediaSpec? = null
+
+    @Volatile
+    private var cachedSupplyWidthIn: Double = 0.75      // across printhead (tape width)
+    @Volatile
+    private var cachedSupplyPrintableHeightIn: Double = 0.50  // printable height
+
+    @JvmStatic fun supplyWidthInches(): Double = cachedSupplyWidthIn
+
+    @JvmStatic fun supplyPrintableHeightInches(): Double = cachedSupplyPrintableHeightIn
+
+    // Optional: expose a read+clear for use inside buildPrintingOptions(...)
+    private fun consumePendingMediaSpec(): MediaSpec? {
+        val spec = pendingMediaSpec
+        pendingMediaSpec = null
+        return spec
+    }
+
+    private fun updateSupplyFromDetails() {
+        val det = details ?: return
+        try {
+            // M211 SDK reports these in inches
+            val w = det.supplyWidth
+            val h = det.supplyHeight
+
+            if (w != null && w > 0.0) {
+                cachedSupplyWidthIn = w
+            }
+            if (h != null && h > 0.0) {
+                cachedSupplyPrintableHeightIn = h
+            }
+
+            try {
+                Log.d(
+                    TAG,
+                    "updateSupplyFromDetails: supply width=${"%.3f".format(cachedSupplyWidthIn)} in, " +
+                            "printable height=${"%.3f".format(cachedSupplyPrintableHeightIn)} in, " +
+                            "preSized=${det.isSupplyPreSized}"
+                )
+            } catch (_: Throwable) { /* logging optional */
+            }
+
+        } catch (_: Throwable) {
+            // leave cached values as-is on error
+        }
+    }
+
+    private fun trySetCall(block: () -> Unit) {
+        try {
+            block()
+        } catch (_: Throwable) {
+            // no-op if the property/method doesn't exist
+        }
+    }
+
+
+
+    @JvmStatic
+    fun currentDpi(): Int = try { details?.dotsPerInch ?: 203 } catch (_: Throwable) { 203 }
+
     // ---- Public API ----
 
     /** Start discovery and show a chooser dialog; returns via the dialog's positive button. */
@@ -66,7 +135,11 @@ object BradyIntegration : PrinterDiscoveryListener, PrinterUpdateListener {
 
         // Live-updating list
         val items = ArrayList<String>()
-        val adapter = android.widget.ArrayAdapter(activity, android.R.layout.simple_list_item_single_choice, items)
+        val adapter = android.widget.ArrayAdapter(
+            activity,
+            android.R.layout.simple_list_item_single_choice,
+            items
+        )
         var selectedIndex = -1
 
         val dlg = AlertDialog.Builder(activity, R.style.AppAlertDialog)
@@ -137,7 +210,8 @@ object BradyIntegration : PrinterDiscoveryListener, PrinterUpdateListener {
         ensureDiscovery(context)
         try {
             discovery?.startBlePrinterDiscovery()
-        } catch (_: Throwable) {}
+        } catch (_: Throwable) {
+        }
 
         val name = info.name ?: "(unknown)"
         broadcast(context, "status", "Brady: connecting to $name…", null, null, null)
@@ -145,7 +219,10 @@ object BradyIntegration : PrinterDiscoveryListener, PrinterUpdateListener {
 
         io.execute {
             try {
-                val disc = discovery ?: PrinterDiscoveryFactory.getPrinterDiscovery(appContext!!, listOf(this))
+                val disc = discovery ?: PrinterDiscoveryFactory.getPrinterDiscovery(
+                    appContext!!,
+                    listOf(this)
+                )
 
                 // Prefer documented Context signature. If it throws, fall back to null.
                 val det = try {
@@ -155,7 +232,11 @@ object BradyIntegration : PrinterDiscoveryListener, PrinterUpdateListener {
                         java.util.Collections.singletonList(this as PrinterUpdateListener)
                     )
                 } catch (first: Throwable) {
-                    Log.w(TAG, "connect(Context, info, …) failed: ${first.message}; retry with null", first)
+                    Log.w(
+                        TAG,
+                        "connect(Context, info, …) failed: ${first.message}; retry with null",
+                        first
+                    )
                     disc.connectToDiscoveredPrinter(
                         null,
                         info,
@@ -165,15 +246,17 @@ object BradyIntegration : PrinterDiscoveryListener, PrinterUpdateListener {
 
                 details = det
                 connected.set(true)
-
+                updateSupplyFromDetails()
                 // Persist DPI for better scaling
                 try {
-                    val dpi = det.dotsPerInch ?: 300
+                    val dpi = det.dotsPerInch ?: 203
                     appContext!!.getSharedPreferences("printer_prefs", 0)
                         .edit().putInt("brady_dpi", dpi).apply()
-                } catch (_: Throwable) {}
+                } catch (_: Throwable) {
+                }
 
-                val ok = "Brady connected: ${det.printerName} (${det.printerModel}, ${det.dotsPerInch}dpi)"
+                val ok =
+                    "Brady connected: ${det.printerName} (${det.printerModel}, ${det.dotsPerInch}dpi)"
                 Log.i(TAG, ok)
                 broadcast(appContext!!, "connected", ok, null, null, null)
                 toast(appContext!!, ok)
@@ -184,7 +267,10 @@ object BradyIntegration : PrinterDiscoveryListener, PrinterUpdateListener {
                 toast(appContext!!, err)
             } finally {
                 // Now safe to stop discovery; connect has returned
-                try { discovery?.stopPrinterDiscovery() } catch (_: Throwable) {}
+                try {
+                    discovery?.stopPrinterDiscovery()
+                } catch (_: Throwable) {
+                }
             }
         }
     }
@@ -205,6 +291,118 @@ object BradyIntegration : PrinterDiscoveryListener, PrinterUpdateListener {
         if (!traitFormat.isNullOrEmpty()) intent.putExtra("traitFormat", traitFormat)
         LocalBroadcastManager.getInstance(context).sendBroadcast(intent)
     }
+
+    private inline fun trySet(block: () -> Unit) {
+        try {
+            block()
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun invokeIfExists(target: Any, name: String, vararg args: Any) {
+        val types = args.map {
+            when (it) {
+                is Int -> Int::class.javaPrimitiveType
+                is Float -> Float::class.javaPrimitiveType
+                is Boolean -> Boolean::class.javaPrimitiveType
+                is Double -> Double::class.javaPrimitiveType
+                else -> it::class.java
+            }
+        }.toTypedArray()
+        trySet {
+            val m = target.javaClass.getMethod(name, *types)
+            m.isAccessible = true
+            m.invoke(target, *args)
+        }
+    }
+
+    private fun applyPagePropertiesNoLeaderTrailer(opts: Any) {
+        trySetCall {
+            // Construct PageProperties from the SDK (class name per Brady AAR)
+            val ppClass = Class.forName("com.bradysdk.api.printerconnection.PageProperties")
+            val pp = ppClass.getDeclaredConstructor().newInstance()
+
+            // Best-effort: zero the start position / leader, and disable trailers if present.
+            // Try common setter names with different numeric types:
+            invokeIfExists(pp, "setStartLabelPos", 0.0)   // Double
+            invokeIfExists(pp, "setStartLabelPos", 0f)    // Float
+            invokeIfExists(pp, "setStartLabelPos", 0)     // Int
+
+            // If the SDK has trailer/leader toggles, try to turn them off:
+            invokeIfExists(pp, "setAddLeader", false)
+            invokeIfExists(pp, "setAddTrailer", false)
+            invokeIfExists(pp, "setPrintTrailer", false)
+            invokeIfExists(pp, "setDontPrintTrailer", true)
+
+            // Some builds have explicit offsets:
+            invokeIfExists(pp, "setLeaderLengthMm", 0.0)
+            invokeIfExists(pp, "setTrailerLengthMm", 0.0)
+            invokeIfExists(pp, "setLeaderLengthDots", 0)
+            invokeIfExists(pp, "setTrailerLengthDots", 0)
+
+            // Attach the PageProperties to PrintingOptions.
+            // Common patterns seen in SDKs:
+            invokeIfExists(opts, "setPageProperties", pp)
+            invokeIfExists(opts, "setProperties", pp)
+            // If a field is used instead of setter, you could reflect the field here, but
+            // most builds expose a setter.
+        }
+    }
+
+
+    private fun applyUdfPageProperties(
+        opts: Any,
+        subLabelWidthIn: Double,       // FEED length: 1.5 or 3.0
+        subLabelHeightIn: Double,      // printed height across head (your override, ~0.63)
+        leaderOffsetMm: Double = 0.0   // e.g., -10.0 to remove ~10 mm leader
+    ) {
+        trySetCall {
+            // Classes and enums from your AAR
+            val ppClass = Class.forName("com.bradysdk.printengine.udf.PageProperties")
+            val procEnum =
+                Class.forName("com.bradysdk.printengine.udf.enumerations.LabelProcessingDirection")
+            val posEnum = Class.forName("com.bradysdk.printengine.udf.enumerations.StartLabelPos")
+            val oriEnum = Class.forName("com.bradysdk.printengine.udf.enumerations.PageOrientation")
+
+            val pp = ppClass.getDeclaredConstructor().newInstance()
+
+            // sublabel cell = one “label” on continuous media
+            invokeIfExists(pp, "setSubLabelWidth", subLabelWidthIn)   // inches
+            invokeIfExists(pp, "setSubLabelHeight", subLabelHeightIn)  // inches
+
+            // Zero left margin; topMargin compensates leader (convert mm → inches)
+            val leaderIn = leaderOffsetMm / 25.4
+            invokeIfExists(pp, "setLeftMargin", 0.0)
+            invokeIfExists(pp, "setTopMargin", leaderIn)  // negative removes leader
+
+            // Single cell per page/grid
+            invokeIfExists(pp, "setHorizontalQty", 1)
+            invokeIfExists(pp, "setVerticalQty", 1)
+            invokeIfExists(pp, "setHorizontalGap", 0.0)
+            invokeIfExists(pp, "setVerticalGap", 0.0)
+
+            // Start top-left, horizontal processing, portrait (safe defaults)
+            val HORIZONTAL = java.lang.Enum.valueOf(procEnum as Class<out Enum<*>>, "HORIZONTAL")
+            val TOP_LEFT = java.lang.Enum.valueOf(posEnum as Class<out Enum<*>>, "TopLeft")
+            val PORTRAIT = java.lang.Enum.valueOf(oriEnum as Class<out Enum<*>>, "Portrait")
+            invokeIfExists(pp, "setProcessingDirection", HORIZONTAL)
+            invokeIfExists(pp, "setLabelStartFlags", TOP_LEFT)
+            invokeIfExists(pp, "setPageOrientation", PORTRAIT)
+
+            // Attach to PrintingOptions (typical setter name on Brady SDK)
+            invokeIfExists(opts, "setPageProperties", pp)
+            // alternate fallback name in some builds:
+            invokeIfExists(opts, "setProperties", pp)
+        }
+    }
+
+    //Mapping Brady Size to physical dimensions
+    @JvmStatic
+    fun applyMediaSize(context: Context, widthMm: Float, heightMm: Float, dpi: Int) {
+        // Cache for the next buildPrintingOptions(...) call
+        pendingMediaSpec = MediaSpec(widthMm = widthMm, heightMm = heightMm, dpi = dpi)
+    }
+
 
     /** Print a bitmap label. Assumes connect() succeeded. Emits broadcasts + toasts for status. */
     @JvmStatic
@@ -230,8 +428,61 @@ object BradyIntegration : PrinterDiscoveryListener, PrinterUpdateListener {
 
         io.execute {
             try {
+                logPrinterAndSupply()
+
+                updateSupplyFromDetails()
+
+                val useDpi = currentDpi()
+
+                // Pull pending mm spec that UI set via applyMediaSize(widthMm, heightMm, dpi)
+                val spec = consumePendingMediaSpec()
+
+                // 1) bitmapWidthInches (across printhead) comes from the OVERRIDE HEIGHT we rendered
+                val bitmapWidthIn: Double = if (spec != null) {
+                    (spec.heightMm / 25.4).also {
+                        Log.d(TAG, "bitmapWidthIn (override height) = ${"%.3f".format(it)} in")
+                    }
+                } else {
+                    // Fallback: use tape width if spec missing
+                    val w = supplyWidthInches().let { if (it <= 0.0) 0.75 else it }
+                    Log.d(TAG, "bitmapWidthIn fallback (tape width) = ${"%.3f".format(w)} in")
+                    w
+                }
+
+                // 2) labelLengthInches (feed direction) comes from the LENGTH we rendered
+                val labelLengthIn: Double = if (spec != null) {
+                    (spec.widthMm / 25.4).also {
+                        Log.d(TAG, "labelLengthIn (feed length) = ${"%.3f".format(it)} in")
+                    }
+                } else {
+                    // Fallback infer from bitmap pixels + dpi
+                    (bitmap.width.toDouble() / useDpi.toDouble()).also {
+                        Log.d(TAG, "labelLengthIn fallback (from bitmap) = ${"%.3f".format(it)} in")
+                    }
+                }
+
+                // Build options (copies, dpi), no size/scale flags needed now
                 val opts = buildPrintingOptions(copies = total)
-                det.print(context, bitmap, opts, null)
+
+                applyPagePropertiesNoLeaderTrailer(opts)
+
+                applyUdfPageProperties(
+                    opts,
+                    subLabelWidthIn = labelLengthIn,
+                    subLabelHeightIn = bitmapWidthIn,
+                    leaderOffsetMm = -10.0   // tune -8.0..-12.0 if your leader differs
+                )
+
+                // IMPORTANT: for M211 → print(context, bitmap, bitmapWidthInches, labelLengthInches, options, dontPrintTrailerFlag)
+                det.print(
+                    context,
+                    bitmap,
+                    bitmapWidthIn,   // across head (your override height in inches)
+                    labelLengthIn,   // feed length in inches (1.5 or 3.0)
+                    opts,
+                    /* dontPrintTrailerFlag */ true
+                )
+
                 // One success toast + broadcast…
                 toast(context, context.getString(R.string.printer_success))
                 // …and ALSO the Zebra-compatible observation broadcast:
@@ -253,7 +504,10 @@ object BradyIntegration : PrinterDiscoveryListener, PrinterUpdateListener {
 
     /** Disconnect (Brady will drop connection on its own after idle). */
     fun disconnect(context: Context) {
-        try { details?.disconnect() } catch (_: Throwable) {}
+        try {
+            details?.disconnect()
+        } catch (_: Throwable) {
+        }
         connected.set(false)
         details = null
         broadcast(context, "status", context.getString(R.string.brady_disconnected))
@@ -264,11 +518,16 @@ object BradyIntegration : PrinterDiscoveryListener, PrinterUpdateListener {
     // ---- Discovery plumbing ----
 
     private var onDiscoveredChanged: (() -> Unit)? = null
-    private fun setOnDiscoveredChanged(cb: () -> Unit) { onDiscoveredChanged = cb }
+    private fun setOnDiscoveredChanged(cb: () -> Unit) {
+        onDiscoveredChanged = cb
+    }
 
     private fun ensureDiscovery(context: Context) {
         if (discovery == null) {
-            discovery = PrinterDiscoveryFactory.getPrinterDiscovery(context.applicationContext, listOf(this))
+            discovery = PrinterDiscoveryFactory.getPrinterDiscovery(
+                context.applicationContext,
+                listOf(this)
+            )
         }
     }
 
@@ -291,25 +550,38 @@ object BradyIntegration : PrinterDiscoveryListener, PrinterUpdateListener {
         discoveryTimer = java.util.Timer().apply {
             schedule(object : java.util.TimerTask() {
                 override fun run() {
-                    Log.d(TAG, "discovery: found=${discovered.size} … ${discovered.map { it.name }}")
+                    Log.d(
+                        TAG,
+                        "discovery: found=${discovered.size} … ${discovered.map { it.name }}"
+                    )
                 }
             }, 3000L, 3000L)
             schedule(object : java.util.TimerTask() {
-                override fun run() { stopDiscovery() }
+                override fun run() {
+                    stopDiscovery()
+                }
             }, 12000L)
         }
     }
 
     private fun stopDiscovery() {
         Log.d(TAG, "stopDiscovery(): stopping")
-        try { discovery?.stopPrinterDiscovery() } catch (_: Throwable) {}
+        try {
+            discovery?.stopPrinterDiscovery()
+        } catch (_: Throwable) {
+        }
         discoveryTimer?.cancel()
         discoveryTimer = null
     }
 
     // ---- Interfaces ----
-    override fun printerDiscoveryStarted() { Log.d(TAG, "printerDiscoveryStarted()") }
-    override fun printerDiscoveryStopped() { Log.d(TAG, "printerDiscoveryStopped()") }
+    override fun printerDiscoveryStarted() {
+        Log.d(TAG, "printerDiscoveryStarted()")
+    }
+
+    override fun printerDiscoveryStopped() {
+        Log.d(TAG, "printerDiscoveryStopped()")
+    }
 
     override fun printerDiscovered(printer: DiscoveredPrinterInformation?) {
         if (printer == null) return
@@ -364,13 +636,31 @@ object BradyIntegration : PrinterDiscoveryListener, PrinterUpdateListener {
 
     private fun needsBtConnectPerm(ctx: Context): Boolean {
         return Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.BLUETOOTH_CONNECT) !=
+                ContextCompat.checkSelfPermission(
+                    ctx,
+                    android.Manifest.permission.BLUETOOTH_CONNECT
+                ) !=
                 android.content.pm.PackageManager.PERMISSION_GRANTED
     }
 
-    // Get printer DPI from PrinterDetails if available; fall back to 300
-    private fun currentDpi(): Int =
-        try { details?.getDotsPerInch() ?: 300 } catch (_: Throwable) { 300 }
+    private fun logPrinterAndSupply() {
+        val det = details ?: return
+        try {
+            Log.d(
+                TAG,
+                "Brady model=${det.printerModel} name=${det.printerName} connected=${connected.get()}"
+            )
+            Log.d(
+                TAG,
+                "DPI=${det.dotsPerInch}  Supply=${det.supplyName}  PreSized=${det.isSupplyPreSized}"
+            )
+            Log.d(
+                TAG,
+                "Supply dims: width=${det.supplyWidth} height=${det.supplyHeight} leftOff=${det.supplyLeftOffset} vertOff=${det.supplyVerticalOffset}"
+            )
+        } catch (_: Throwable) { /* ignore */
+        }
+    }
 
     private fun trySetDpiOnOptions(opts: Any, dpi: Int) {
         val c = opts.javaClass
@@ -387,22 +677,19 @@ object BradyIntegration : PrinterDiscoveryListener, PrinterUpdateListener {
                 val m = c.getMethod(name, Int::class.javaPrimitiveType)
                 m.invoke(opts, dpi)
                 return
-            } catch (_: Throwable) { /* try next */ }
+            } catch (_: Throwable) { /* try next */
+            }
         }
     }
 
     private fun buildPrintingOptions(copies: Int = 1): com.bradysdk.api.printerconnection.PrintingOptions {
         val opts = com.bradysdk.api.printerconnection.PrintingOptions()
-        // Collation / copies (names vary between SDKs, so we use property access which calls setters)
-        try { opts.isCollated = false } catch (_: Throwable) {}
-        try { opts.numberOfCopies = copies.coerceAtLeast(1) } catch (_: Throwable) {}
-
-        // DPI (optional; only if a setter exists in this SDK build)
-        try { trySetDpiOnOptions(opts, currentDpi()) } catch (_: Throwable) {}
-
-        // TODO: more options?
-
-
+        trySetCall { opts.isCollated = false }
+        trySetCall { opts.numberOfCopies = copies.coerceAtLeast(1) }
+        try {
+            trySetDpiOnOptions(opts, currentDpi())
+        } catch (_: Throwable) {
+        }
         return opts
     }
 }
